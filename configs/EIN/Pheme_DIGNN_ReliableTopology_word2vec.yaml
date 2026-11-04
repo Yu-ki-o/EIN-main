@@ -1,0 +1,65 @@
+# Structural probes + reliability-gated attention over node text.
+model_name: EIN
+base_model: DIGNN
+dataset: Pheme
+num_classes: 2
+language: en
+word_embedding: word2vec
+result_name: dignn_pheme_reliable_topology_nodes_v1
+experiment_mode: id
+ood_source_datasets: []
+ood_val_domain: source
+debug: False
+
+seed: 0
+device: cuda
+lr: 0.0005
+weight_decay: 0.001
+patience: 10
+n_epochs: 100
+selection_metric: val_loss
+split: '622'
+num_workers: 0
+
+batch_size: 128 #32 #128
+hidden_dim: 64
+in_feats: 200
+vector_size: 200
+tokenize_mode: nltk
+k: 10000
+n_layers_conv: 3
+dropout: 0.4 #0.1
+undirected: True
+
+# Reliable topology queries node text tokens; baseline hyperparameters retained.
+dignn_fusion: reliable_attention
+dignn_topology_features: probe
+dignn_probe_scales: [0.25, 1.0, 4.0]
+dignn_probe_mode: ordered # untyped / typed / ordered
+dignn_probe_cache_size: 256 # CPU event-response LRU; 0 disables caching
+dignn_text_mode: mean # graph query attends directly to node text; no topic encoder
+dignn_text_recon_weight: 0 #0.01
+dignn_structure_recon_weight: 0 #0.01
+dignn_edge_recon_weight: 0 #0.01
+dignn_independence_weight: 0 #0.001
+
+# Shared data/trainer interface; no epidemiological state-prediction loss.
+max_hop: 47
+lamda: 0.0
+
+# Training-only reference bank; validation/test are read-only.
+# Initial values require validation tuning; no calibration guarantee.
+dignn_reliable_gate: bank # none | entropy | bank (ablation)
+dignn_bank_capacity: 1024
+dignn_bank_topk: 8
+dignn_bank_min_refs: 2
+dignn_bank_warmup_epochs: 5
+dignn_topology_entropy_threshold: 0.5
+dignn_bank_entropy_threshold: 0.5
+dignn_bank_min_similarity: 0.5
+dignn_bank_temperature: 0.2
+dignn_bank_entropy_weight: 1.0
+dignn_bank_anchor_mix: 0.0 # optional query refinement, bank gate only
+dignn_topology_ce_weight: 0.5
+dignn_text_ce_weight: 0.5
+dignn_bank_ce_weight: 0.1

@@ -22,6 +22,7 @@ from torch import nn
 import torch.nn.functional as F
 from torch_geometric.nn import GINConv, global_mean_pool
 from torch_geometric.utils import batched_negative_sampling, coalesce, to_undirected
+from model.reliable_topology_fusion import ReliableTopologyFusion, event_fingerprints
 
 
 def normalized_hsic(topology, text):
@@ -606,6 +607,7 @@ class SoftTopicEncoder(nn.Module):
 
     def forward(self, hidden, raw, edges, stance, batch, roots, regularize=False):
         text_graphs, topic_graphs, assignments = [], [], []
+        token_sequences, token_masks = [], []
         masses, masks, relations, attention, entropies, regularizers = [], [], [], [], [], []
         # Slices keep cost linear in N for grouping and quadratic only in K.
         sizes = torch.bincount(batch).detach().cpu().tolist()
@@ -628,6 +630,8 @@ class SoftTopicEncoder(nn.Module):
                 attention.append(hidden.new_zeros(self.clusters))
                 entropies.append(hidden.new_zeros(()))
                 regularizers.append((graph.sum() * 0, graph.sum() * 0))
+                token_sequences.append(F.pad(local[root:root + 1], (0, 0, 0, self.clusters)))
+                token_masks.append(torch.arange(self.clusters + 1, device=hidden.device) == 0)
                 offset += size
                 continue
             slots = self.slots[:k] + self.condition(torch.cat((local[root], h.mean(0))))
@@ -670,6 +674,9 @@ class SoftTopicEncoder(nn.Module):
                 topic_graph, weights = self._readout(interacted, mass)
             else:
                 topic_graph = text_graph
+            evidence_nodes = interacted if self.use_propagation else nodes
+            token_sequences.append(F.pad(evidence_nodes, (0, 0, 0, self.clusters - k)))
+            token_masks.append(torch.arange(self.clusters + 1, device=hidden.device) <= k)
             text_graphs.append(text_graph)
             topic_graphs.append(topic_graph)
             assignments.append(F.pad(membership, (0, self.clusters - k)))
@@ -695,6 +702,7 @@ class SoftTopicEncoder(nn.Module):
         if self.log_assignments:
             diagnostics.update(topic_assignment=assignment.detach(), topic_edges=coarse.detach())
         return dict(text_graph=torch.stack(text_graphs), topic_graph=torch.stack(topic_graphs),
+                    topic_tokens=torch.stack(token_sequences), topic_token_mask=torch.stack(token_masks),
                     topic_assignment=assignment, topic_edges=coarse, topic_mass=topic_mass,
                     topic_mask=topic_mask, topic_diagnostics=diagnostics,
                     topic_semantic_loss=torch.stack([r[0] for r in regularizers]).mean(),
@@ -735,8 +743,8 @@ class DIGNN(nn.Module):
             raise ValueError("dimensions, classes, max_hop and layers must be positive")
         if not 0 <= dropout < 1:
             raise ValueError("dropout must be in [0, 1)")
-        if self.fusion not in {"attention", "mean", "topology", "text"}:
-            raise ValueError("dignn_fusion must be attention, mean, topology or text")
+        if self.fusion not in {"attention", "mean", "topology", "text", "reliable_attention"}:
+            raise ValueError("dignn_fusion must be attention, mean, topology, text or reliable_attention")
         if self.topology_features not in {"probe", "wl", "energy", "structural"}:
             raise ValueError("dignn_topology_features must be probe, wl, energy or structural")
         if any(not math.isfinite(w) or w < 0 for w in self.loss_weights.values()):
@@ -770,6 +778,7 @@ class DIGNN(nn.Module):
                                  else self._readout())
         self.text_mode = str(getattr(args, "dignn_text_mode",
                                      "topics" if self.topology_features in {"probe", "wl"}
+                                     and self.fusion != 'reliable_attention'
                                      else "mean")).lower()
         if self.text_mode not in {"mean", "topics"}:
             raise ValueError("dignn_text_mode must be mean or topics")
@@ -792,6 +801,8 @@ class DIGNN(nn.Module):
             nn.Linear(self.hidden_dim, 1, bias=False),
         )
         self.classifier = nn.Linear(self.hidden_dim, num_classes)
+        self.reliable_fusion = (ReliableTopologyFusion(self.hidden_dim, num_classes, args)
+                                if self.fusion == 'reliable_attention' else None)
         if self.topology_features not in {"probe", "wl"}:
             self._init_legacy_decoders()
         self._auxiliary = None
@@ -998,7 +1009,7 @@ class DIGNN(nn.Module):
                     self.loss_weights[key] > 0 for key in ("topic_semantic", "topic_diversity"))
                 text_views = self.topic_encoder(text, x, edges, stance, batch, roots, regularize)
             return dict(text_nodes=text, x=x, edge_index=edges,
-                        edge_stance=stance, batch=batch, graph_count=sizes.numel(),
+                        edge_stance=stance, batch=batch, roots=roots, graph_count=sizes.numel(),
                         **text_views, **views)
         energy_views = {}
         if self.energy_field is None:
@@ -1027,7 +1038,44 @@ class DIGNN(nn.Module):
         return dict(topology_nodes=topology, text_nodes=text,
                     topology_graph=topology_graph, text_graph=text_graph,
                     structure_features=descriptors, x=x, edge_index=edges,
-                    edge_stance=stance, batch=batch, graph_count=count, **energy_views)
+                    edge_stance=stance, batch=batch, roots=roots, graph_count=count, **energy_views)
+
+    def set_epoch(self, epoch):
+        if self.reliable_fusion is not None:
+            self.reliable_fusion.set_epoch(epoch)
+
+    @torch.no_grad()
+    def refresh_training_bank(self, train_loader):
+        """Explicit end-of-training-epoch hook; validation/test never call it.
+
+        Refresh in eval mode with the just-trained encoder. Training reads the
+        previous snapshot; validation reads the freshly rebuilt snapshot. FIFO
+        retains up to capacity reliable unique training events in loader order.
+        """
+        fusion = self.reliable_fusion
+        if fusion is None:
+            return
+        if not self.training:
+            raise RuntimeError('Training-bank refresh must be invoked from the training loop')
+        if int(fusion.epoch) + 1 < fusion.warmup_epochs:
+            return
+        # Preserve the training RNG stream (including shuffled DataLoader draws).
+        cpu_rng = torch.get_rng_state()
+        cuda_rng = torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None
+        self.eval()
+        fusion.clear_bank()
+        try:
+            for data in train_loader:
+                data = data.to(self.classifier.weight.device)
+                views = self.encode_views(data)
+                topology = views['topology_graph']
+                probability = fusion.topology_head(topology).softmax(-1)
+                fusion.enqueue(topology, probability, event_fingerprints(views), data.y)
+        finally:
+            self.train()
+            torch.set_rng_state(cpu_rng)
+            if cuda_rng is not None:
+                torch.cuda.set_rng_state_all(cuda_rng)
 
     @staticmethod
     def _event_mse(prediction, target, batch, count):
@@ -1065,15 +1113,33 @@ class DIGNN(nn.Module):
         views = self.encode_views(data)
         topology = views["topology_graph"]
         text = views["topic_graph"] if self.topic_encoder is not None else views["text_graph"]
-        stacked = torch.stack((topology, text), dim=1)
-        if self.fusion == "attention":
-            attention = self.view_attention(stacked).squeeze(-1).softmax(-1)
+        reliable_loss = topology.sum() * 0.0
+        if self.reliable_fusion is not None:
+            if self.topic_encoder is not None:
+                tokens, mask = views['topic_tokens'], views['topic_token_mask']
+            else:
+                tokens, mask = views['text_nodes'], None
+            representation, reliable_loss, diagnostics = self.reliable_fusion(
+                topology, text, tokens, mask, event_fingerprints(views),
+                target=getattr(data, 'y', None) if self.training else None,
+                node_batch=views['batch'] if self.topic_encoder is None else None)
+            self._diagnostics.update(diagnostics)
         else:
-            weights = {"mean": (0.5, 0.5), "topology": (1.0, 0.0), "text": (0.0, 1.0)}[self.fusion]
-            attention = stacked.new_tensor(weights).expand(topology.size(0), -1)
-        representation = (stacked * attention.unsqueeze(-1)).sum(1)
+            stacked = torch.stack((topology, text), dim=1)
+            if self.fusion == "attention":
+                attention = self.view_attention(stacked).squeeze(-1).softmax(-1)
+            else:
+                weights = {"mean": (0.5, 0.5), "topology": (1.0, 0.0), "text": (0.0, 1.0)}[self.fusion]
+                attention = stacked.new_tensor(weights).expand(topology.size(0), -1)
+            representation = (stacked * attention.unsqueeze(-1)).sum(1)
+            self._diagnostics["view_attention"] = attention.detach()
         output = F.log_softmax(self.classifier(representation), dim=-1)
-        self._diagnostics["view_attention"] = attention.detach()
+        if self.reliable_fusion is not None:
+            with torch.no_grad():
+                fallback = self.reliable_fusion.fuse(torch.cat((text, torch.zeros_like(topology)), dim=-1))
+                self._diagnostics['text_fallback_prediction'] = self.classifier(fallback).argmax(-1)
+            if self.training and getattr(data, 'y', None) is not None:
+                self.record_reliability_targets(output, data.y)
         if self.topology_features == "wl":
             self._diagnostics.update(views["wl_diagnostics"])
         if self.topology_features == "probe":
@@ -1108,7 +1174,7 @@ class DIGNN(nn.Module):
             if self.topic_encoder is not None:
                 losses["topic_semantic"] = views["topic_semantic_loss"]
                 losses["topic_diversity"] = views["topic_diversity_loss"]
-            self._auxiliary = sum(self.loss_weights[name] * value for name, value in losses.items())
+            self._auxiliary = reliable_loss + sum(self.loss_weights[name] * value for name, value in losses.items())
             self._diagnostics.update({name: value.detach() for name, value in losses.items()})
         dummy = output.new_zeros(output.size(0), self.max_hop, 1)
         return output, dummy, dummy, dummy
@@ -1122,7 +1188,20 @@ class DIGNN(nn.Module):
         """Detached attention [B, 2] (topology, text) and raw training losses."""
         return dict(self._diagnostics)
 
+    def record_reliability_targets(self, output, target):
+        """Label-based reporting only; never changes gating, predictions or bank."""
+        if self.reliable_fusion is not None and 'topology_prediction' in self._diagnostics:
+            target = target.reshape(-1)
+            correct = self._diagnostics['topology_prediction'].eq(target)
+            self._diagnostics['topology_correct'] = correct
+            self._diagnostics['topology_gated_correct'] = correct[self._diagnostics['topology_gate']]
+            gain = (output.detach().argmax(-1).eq(target).float()
+                    - self._diagnostics['text_fallback_prediction'].eq(target).float())
+            self._diagnostics['guidance_correctness_gain'] = gain
+            self._diagnostics['guidance_gated_gain'] = gain[self._diagnostics['topology_gate']]
+
     def classification_loss(self, output, target):
+        self.record_reliability_targets(output, target)
         return F.nll_loss(output, target.reshape(-1).long())
 
     def physics_loss(self, U, S, D, true_state):

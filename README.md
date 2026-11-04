@@ -65,6 +65,13 @@ The configs reuse existing Word2Vec features, graph caches and splits. Omit
 See [docs/DIGNN_PROBE.md](docs/DIGNN_PROBE.md) for operators, ablations,
 CPU sparse-solver costs and validation; [docs/DIGNN.md](docs/DIGNN.md) covers legacy modes.
 
+An opt-in `dignn_fusion: reliable_attention` adds a training-only topology
+reference bank, independent branch classification, and confidence-gated
+graph-to-text attention directly over node text (without topic clustering). Ready-to-run configurations
+are `configs/EIN/{Pheme,Weibo,DRWeibo}_DIGNN_ReliableTopology_word2vec.yaml`.
+See [docs/DIGNN_RELIABLE_TOPOLOGY.md](docs/DIGNN_RELIABLE_TOPOLOGY.md) for bank
+lifecycle, losses, ablations, diagnostics and evaluation boundaries.
+
 ## NodeIGM
 
 The graph-level NodeIGM model learns evidence edges and trains on multiple

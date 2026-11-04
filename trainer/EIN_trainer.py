@@ -173,6 +173,14 @@ class EINTrainer(object):
 
     def _model_diagnostics(self):
         diagnostics = {}
+        if getattr(self.model, 'reliable_fusion', None) is not None:
+            values = self.model.get_diagnostics()
+            for name in ('topology_entropy',
+                         'bank_reference_count', 'bank_reference_entropy', 'bank_size',
+                         'bank_supervision_rate', 'topology_ce', 'text_ce', 'bank_ce'):
+                value = self._tensor_mean(values.get(name))
+                if value is not None:
+                    diagnostics['dignn_' + name] = value
 
         edge_unknown = self._tensor_mean(
             getattr(self.model, '_last_edge_unknown_mass', None)
@@ -406,6 +414,19 @@ class EINTrainer(object):
         for name, value in self._model_diagnostics().items():
             sums[name] += value
             counts[name] += 1
+        if getattr(self.model, 'reliable_fusion', None) is not None:
+            # Rates/conditional accuracy use sample counts, not batch means.
+            values = self.model.get_diagnostics()
+            for source, name in (
+                    ('topology_gate', 'dignn_gate_rate'),
+                    ('topology_correct', 'dignn_topology_accuracy'),
+                    ('topology_gated_correct', 'dignn_topology_gated_accuracy'),
+                    ('guidance_correctness_gain', 'dignn_guidance_accuracy_gain'),
+                    ('guidance_gated_gain', 'dignn_guidance_gated_accuracy_gain')):
+                value = values.get(source)
+                if value is not None:
+                    sums[name] += value.float().sum().item()
+                    counts[name] += value.numel()
 
     @staticmethod
     def _average_diagnostics(sums, counts):
@@ -578,6 +599,9 @@ class EINTrainer(object):
             self._accumulate_diagnostics(diagnostic_sums, diagnostic_counts)
             self.optimizer.step()
 
+        if hasattr(self.model, 'refresh_training_bank'):
+            self.model.refresh_training_bank(self.train_loader)
+
         train_epoch_loss = train_loss/self.train_per_epoch
         train_metrics = {
             'train_loss': train_epoch_loss,
@@ -656,11 +680,16 @@ class EINTrainer(object):
         y_true = []
         y_pred = []
         y_score = []
+        reliable_diagnostics = getattr(self.model, 'reliable_fusion', None) is not None
+        diagnostic_sums, diagnostic_counts = defaultdict(float), defaultdict(int)
         self.model.eval()
         with torch.no_grad():
             for batch_idx, data in enumerate(self.test_loader):
                 data = self._move_to_device(data)
                 test_out, _, _, _ = self.model(data)
+                if reliable_diagnostics:
+                    self.model.record_reliability_targets(test_out, data.y)
+                    self._accumulate_diagnostics(diagnostic_sums, diagnostic_counts)
 
                 y_true += data.y.tolist()
                 y_pred += test_out.max(1).indices.tolist()
@@ -677,6 +706,10 @@ class EINTrainer(object):
             metrics['macro_f1'] = f1_score(y_true, y_pred, labels=[0, 1], average='macro', zero_division=0)
             class_f1 = f1_score(y_true, y_pred, labels=[0, 1], average=None, zero_division=0)
             metrics.update(f1_class0=float(class_f1[0]), f1_class1=float(class_f1[1]))
+            if reliable_diagnostics:
+                reliability = self._average_diagnostics(diagnostic_sums, diagnostic_counts)
+                metrics.update(reliability)
+                self.logger.info('Topology reliability diagnostics: {}'.format(reliability))
             self.logger.info("Test Acc: {:.4f} | AUC: {:.4f} | F1 {:.4f}".format(acc, auc, f1))
             self._write_test_tensorboard(metrics)
             return metrics
