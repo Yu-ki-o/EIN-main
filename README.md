@@ -72,6 +72,26 @@ are `configs/EIN/{Pheme,Weibo,DRWeibo}_DIGNN_ReliableTopology_word2vec.yaml`.
 See [docs/DIGNN_RELIABLE_TOPOLOGY.md](docs/DIGNN_RELIABLE_TOPOLOGY.md) for bank
 lifecycle, losses, ablations, diagnostics and evaluation boundaries.
 
+## StanceClusterGAT
+
+`model/StanceClusterGAT.py` implements a separate dual-branch model with Chinese
+code comments. The text branch uses parent-relative stance to guide event-local
+soft clustering, pools cluster content and applies inter-cluster attention. The
+topology branch starts from text-free structural attributes and uses GAT with a
+support/deny attention prior. The hypothesis is not yet performance-validated.
+
+All three configurations default to `device: cuda` and reuse the existing data
+splits and graph caches:
+
+```bash
+python main.py --config_filename configs/EIN/DRWeibo_StanceClusterGAT_word2vec.yaml --seed 0
+python main.py --config_filename configs/EIN/Weibo_StanceClusterGAT_word2vec.yaml --seed 0
+python main.py --config_filename configs/EIN/Pheme_StanceClusterGAT_word2vec.yaml --seed 0
+```
+
+See [docs/STANCE_CLUSTER_GAT.md](docs/STANCE_CLUSTER_GAT.md) for the model flow,
+losses, modification points, ablations and tests.
+
 ## NodeIGM
 
 The graph-level NodeIGM model learns evidence edges and trains on multiple

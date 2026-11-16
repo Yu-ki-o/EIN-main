@@ -173,6 +173,19 @@ class EINTrainer(object):
 
     def _model_diagnostics(self):
         diagnostics = {}
+        if getattr(getattr(self.model, 'args', None), 'base_model', None) == 'StanceClusterGAT':
+            # 只记录标量摘要；节点分簇和逐边权重仍通过 get_diagnostics 手动查看。
+            values = self.model.get_diagnostics()
+            for name in ('metric_loss', 'assignment_loss', 'diversity_loss',
+                         'cluster_effective_count', 'stance_coverage',
+                         'camp_pool_loss', 'camp_label_coverage'):
+                value = self._tensor_mean(values.get(name))
+                if value is not None:
+                    diagnostics['scgat_' + name] = value
+            attention = values.get('view_attention')
+            if torch.is_tensor(attention) and attention.numel():
+                diagnostics['scgat_topology_weight'] = attention[:, 0].float().mean().item()
+                diagnostics['scgat_text_weight'] = attention[:, 1].float().mean().item()
         if getattr(self.model, 'reliable_fusion', None) is not None:
             values = self.model.get_diagnostics()
             for name in ('topology_entropy',

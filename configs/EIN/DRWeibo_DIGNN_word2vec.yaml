@@ -12,7 +12,7 @@ ood_val_domain: source
 debug: False
 
 seed: 0
-device: cuda
+device: cuda  
 lr: 0.0003
 weight_decay: 0.003
 patience: 10

@@ -51,6 +51,7 @@ from model.EBGCN_BiGCN_StateAuxSameDiff import (
 from model.RAGCL_baselines import RAGCLBiGCN, RAGCLResGCN
 from model.GCN import GCN
 from model.DIGNN import DIGNN
+from model.StanceClusterGAT import StanceClusterGAT
 from model.NodeIGM import NodeIGM
 from model.GroupGain import GroupGain
 from trainer.GroupGain_trainer import GroupGainTrainer
@@ -276,6 +277,7 @@ def _graph_dataset_cache_part(args):
         'Plain_BiGCN',
         'Plain_GCN',
         'DIGNN',
+        'StanceClusterGAT',
         'NodeIGM',
         'GroupGain',
         'StancePath',
@@ -575,6 +577,7 @@ def load_graph_dataset(args, path, text_encoder):
         'GroupGain',
         'StancePath',
         'DIGNN',
+        'StanceClusterGAT',
     ]:
         return ResGCNTreeDataset(path, args.word_embedding, text_encoder, args.undirected, args=args)
     if args.base_model in [
@@ -927,6 +930,18 @@ def EIN_DIGNN_supervisor(args):
     ).to(device)
     optimizer = base_model.init_optimizer(args)
     trainer = EINTrainer(datasets, base_model, optimizer, args, device)
+    return trainer.train_process()
+
+
+def EIN_StanceClusterGAT_supervisor(args):
+    """复用现有划分和图缓存，训练立场聚簇/结构 GAT 双分支分类器。"""
+    init_seed(args.seed, need_deepfix=True)
+    device = resolve_device(args)
+    label_source_path, _ = dataset_paths(args, args.dataset)
+    text_encoder = build_text_encoder(args, device, label_source_path)
+    datasets = build_experiment_datasets(args, text_encoder)
+    model = StanceClusterGAT(args.in_feats, args.hidden_dim, args.num_classes, args).to(device)
+    trainer = EINTrainer(datasets, model, model.init_optimizer(args), args, device)
     return trainer.train_process()
 
 

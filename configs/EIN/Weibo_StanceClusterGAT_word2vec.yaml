@@ -1,0 +1,57 @@
+# StanceClusterGAT 初始配置；尚未调参，不代表优于已有 DIGNN。
+model_name: EIN
+base_model: StanceClusterGAT
+dataset: Weibo
+num_classes: 2
+language: ch
+word_embedding: word2vec
+result_name: stance_cluster_gat_weibo_v1batch128_zhenying
+experiment_mode: id
+ood_source_datasets: []
+ood_val_domain: source
+debug: false
+seed: 0
+device: cuda  # 三个数据集均使用 GPU；可用 --device cuda:1 覆盖。
+lr: 0.0003
+weight_decay: 0.003
+patience: 10
+n_epochs: 100
+selection_metric: val_loss
+split: '622'
+num_workers: 0
+batch_size: 128 #64
+hidden_dim: 64
+in_feats: 200
+vector_size: 200
+tokenize_mode: jieba
+k: 10000
+dropout: 0.3
+undirected: true  # 保持缓存兼容；模型内部恢复/读取父→子的方向。
+
+# 文本属性分支：节点 MLP → 事件内软聚簇 → 簇内均值 → 簇间注意力。
+scgat_clusters: 4  # 包含源帖在内的所有节点分簇；有效容量 min(K, N)。
+scgat_cluster_steps: 3
+scgat_temperature: 0.5  # 越小，基于文本相似度的分配越尖锐。
+scgat_text_stance: true  # false 同时禁用文本侧 stance 消息及两种边约束。
+scgat_assignment_strength: 1.0  # 推理时也使用；0 关闭邻居分配修正。
+scgat_deny_margin: 1.0  # 余弦距离 1-cos 的间隔，范围 (0,2]。
+scgat_cluster_attention_layers: 1  # 0 可消融簇间注意力，仍保留注意力读出。
+
+# 拓扑分支：8 维纯结构属性 → 带立场先验的多头 GAT。
+scgat_topology_layers: 2
+scgat_heads: 4  # 两分支注意力共用头数，需整除 hidden_dim。
+scgat_stance_bias: 1.0  # support 的 logit 加 beta，deny 减 beta；0 为消融。
+
+# 两路顺序始终为 [topology, text]；可选 attention/mean/text/topology。
+scgat_fusion: attention
+# L = 分类 + λ_metric L_metric + λ_assignment L_assignment + λ_diversity L_diversity。
+scgat_metric_weight: 0.1
+scgat_assignment_weight: 0.05
+scgat_diversity_weight: 0.01  # 防止重复槽位，不强制等大小分簇。
+scgat_camp_pool_supervision: True  # 开启 node_state 根相对阵营 pooling 弱监督；关闭保持原模型。
+scgat_camp_pool_weight: 0.1  # 仅开关为 true 时生效；L += weight * L_camp_pool。
+scgat_log_details: false  # true 时 get_diagnostics 暴露节点分配和每层 GAT 权重。
+
+# 现有训练器接口要求；不使用 user_state 时序计数或物理损失。
+max_hop: 72
+lamda: 0.0

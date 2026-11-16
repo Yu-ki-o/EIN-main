@@ -5,7 +5,7 @@ dataset: Pheme
 num_classes: 2
 language: en
 word_embedding: word2vec
-result_name: dignn_pheme_reliable_topology_nodes_v1
+result_name: dignn_pheme_reliable_topology_nodes_v1_batch64
 experiment_mode: id
 ood_source_datasets: []
 ood_val_domain: source
@@ -21,7 +21,7 @@ selection_metric: val_loss
 split: '622'
 num_workers: 0
 
-batch_size: 128 #32 #128
+batch_size: 64 #128 #32 #128
 hidden_dim: 64
 in_feats: 200
 vector_size: 200

@@ -38,6 +38,7 @@ from supervisor import (
     EIN_Plain_BiGCN_supervisor,
     EIN_Plain_GCN_supervisor,
     EIN_DIGNN_supervisor,
+    EIN_StanceClusterGAT_supervisor,
     EIN_NodeIGM_supervisor,
     EIN_GroupGain_supervisor,
     EIN_StancePath_supervisor,
@@ -88,6 +89,8 @@ def _summary_model_parts(args):
         return 'NodeIGM', 'GCN'
     if base_model == 'DIGNN':
         return 'DIGNN', None
+    if base_model == 'StanceClusterGAT':
+        return 'StanceClusterGAT', None
     if base_model == 'GroupGain':
         return 'GroupGain', 'RelationGNN'
     if base_model == 'StancePath':
