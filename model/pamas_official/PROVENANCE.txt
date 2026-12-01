@@ -1,0 +1,121 @@
+PAMAS source and adaptation record
+
+Paper: PAMAS: Self-Adaptive Multi-Agent System with Perspective Aggregation
+       for Misinformation Detection (WWW 2026)
+Authors: Zongwei Wang, Min Gao, Junliang Yu, Tong Chen, Chenghua Lin
+Repository: https://github.com/CoderWZW/PAMAS
+Pinned commit: 80a967fd9c1eef65813b3f81afaf9ccc45f6bfaf
+Source: https://github.com/CoderWZW/PAMAS/blob/80a967fd9c1eef65813b3f81afaf9ccc45f6bfaf/main.py
+SHA256 of upstream main.py:
+70ff96730705426b6bbb4be1d17ddc9739a6d606e561ba3647b5c77961828cf2
+
+Code reused verbatim in __init__.py:
+- _weighted_sign_votes
+- _agreement_matrix
+- prune_similar_agents
+- widen_leader_agent
+- construct_adaptive_teams_with_reuse
+- get_baseagent_decision_matrix
+
+The official repository publishes an Amazon abnormal-user pipeline, not the
+Pheme/Weibo/DRWeibo rumor pipeline. This is a task adaptation of its code, not
+a claim of reproducing the paper's scores or exact experimental settings.
+
+Preserved: Ward clustering of agent decision vectors, minimum-team expansion
+by decision diversity, reuse of agents across teams, weighted binary voting
+(ties -> 0), redundancy pruning, complementary auditor expansion and F1
+rollback. Default hierarchy: 16 auditors + 6/5/4 coordinators + 1 decision-maker.
+The upstream constructor computes a best-F1 anchor but does not use it to
+reorder the team; the verbatim function intentionally preserves that behavior.
+
+Necessary execution fixes:
+- Populate each intermediate layer's decisions BEFORE clustering the next one.
+- Recompute coordinator decisions along the current topology when evaluating
+  structural changes instead of using stale cached coordinator predictions.
+- Roll back edge lists/weights without deep-copying shared auditor identities.
+- Enforce max_group_size during widening, not only initialization.
+- Traverse each coordinator's actual children and retain their indices/reasons.
+- Reject missing/malformed predictions instead of silently assigning label 1.
+- Correctly parse and clamp weight updates and retain learned experience.
+
+Task and protocol changes:
+- Read raw source/comment content; reuse existing 622 split manifests and
+  filename identities. Do not use source labels, stance_label, state or theme
+  as model features. Training labels appear only in training feedback;
+  validation labels select topology/state; test labels are evaluation-only.
+- Replace Amazon rating/review features with 10 event/text statistics and
+  10 LLM semantic summaries (utils/pamas_data.py). There is no Amazon MLP
+  prediction score or pretrained Amazon checkpoint. This is a material input
+  change, not a compatible evaluation of the published Amazon weights.
+- Statistics use all replies; semantic input uses first 64 replies in source
+  file order and at most 12000 total text characters, with truncation flagged.
+- Auditors default to 10 of 20 features as perspective subsets (paper design).
+  profile_size=20 instead matches the released script's full-feature profiles.
+- Experience transfer follows the released ImprovedBaseAgent's RANDOM sample
+  of k=8 experiences plus LLM summarization. It is not the paper's embedding
+  RAS retrieval. Experience starts from training examples only.
+- Implement paper-style error-triggered reflection and confidence routing;
+  the released script precomputes all auditors and has a no-op auditor refine.
+  Routing stops only when remaining weights cannot reverse the vote, and
+  propagates the highest-weight supporting rationale. Decision-maker still
+  reasons with all features and the activated coordinators' weighted evidence.
+- All agents use the user-selected DeepSeek API, not the paper's heterogeneous
+  DeepSeek/GPT/Qwen assignment. Configured deepseek-flash is the current API
+  model name documented at https://api-docs.deepseek.com/ (checked 2026-11-30),
+  not the paper's DeepSeek-V3.1. Actual response model names and token usage
+  are recorded. An alias/server update can change the underlying model.
+- One update epoch plus initialization evaluation; select best validation F1
+  (class 1 = rumor), not the neural trainers' validation loss. Report accuracy,
+  precision, recall, F1 and macro F1. Do not fabricate a probability-based AUC
+  from hard class decisions.
+
+Execution:
+Use scripts/run_pamas.py; this LLM model is not an EIN nn.Module and is not
+registered with main.py or the gradient-based trainer. Configs have no learning
+rate, optimizer, Word2Vec or GPU requirements. Dependencies: numpy,
+scikit-learn, PyYAML; HTTP uses Python's standard library, no OpenAI SDK.
+
+Set DEEPSEEK_API_KEY in the process environment. Never put a real key in YAML.
+Example single seed:
+  python scripts/run_pamas.py --config_filename configs/EIN/Pheme_PAMAS_deepseek.yaml --seed 0
+Replace Pheme with Weibo or DRWeibo. Omit --seed for seeds 0 through 4.
+Add --dry-run to validate local data/config without an API key or network call.
+Add --eval-only to load the selected best_state.json and evaluate test again.
+
+Output: experiments/PAMAS/<dataset>/deepseek_flash_rumor_adapted/seed_<seed>/
+Includes run.json (resolved config, split files and data fingerprint), API
+response cache, history.json, best_state.json, test_predictions.json,
+test_metrics.json and api_usage_latest.json. Cache files include explanations
+and generated features; the API key is never serialized. Usage file describes
+the latest invocation only. API caches are per dataset, seed and output folder.
+Same-output reruns require identical config/data. They replay training from
+the start using cached responses, not a mid-epoch training-state resume.
+Use a new output_dir after changing settings. best_state.json is an inference
+checkpoint, containing experience, profiles, topology and confidence weights.
+
+Seeds control local profile/experience sampling and data splits; they do not
+guarantee deterministic generation by the remote API. Default full-data runs
+make many requests (at least one semantic call and multiple auditor calls per
+event). max_requests can bound each invocation, including retry attempts;
+no paid API calls are made by dry-run or the offline unit tests.
+
+Validation performed during implementation is offline. Synthetic backend
+outputs test control flow only and are not PAMAS experiment results.
+
+Local Qwen3-8B backend (added 2026-11-30):
+configs/EIN/{Pheme,Weibo,DRWeibo}_PAMAS_qwen3_8b.yaml use the same PAMAS
+adaptation with a shared local Qwen3-8B vLLM service. They disable thinking via
+chat_template_kwargs.enable_thinking=false, use JSON output, forward the run
+seed to vLLM, and keep separate experiment/cache directories. They do not use
+DeepSeek credentials or API-specific thinking fields. Loopback requests bypass
+HTTP proxies. All agents share Qwen3-8B; this is still not the heterogeneous
+backbone assignment used in the paper. The GPU requirement belongs to vLLM;
+the existing EIN Python environment runs the CPU-only orchestration/client.
+
+The download script resolves and records the official model commit. The local
+launcher uses the downloaded directory, checks the Qwen3-8B architecture and
+required files, and runs the service and client in one allocated GPU job. It
+does not fine-tune Qwen weights: PAMAS training updates agent experience,
+topology and confidence. README.md contains download and lab-run commands.
+If model weights or serving settings change, use a new output_dir to avoid
+reusing responses cached under the old served-model alias.

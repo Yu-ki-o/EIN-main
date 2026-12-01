@@ -1,0 +1,41 @@
+# PAMAS 官方代码的谣言任务适配，入口是 scripts/run_pamas.py（不是 main.py）。
+# DeepSeek 当前服务模型，不等同于论文的 DeepSeek-V3.1；模型名可按实际服务修改。
+model_name: PAMAS
+base_model: PAMAS
+dataset: DRWeibo
+language: ch
+num_classes: 2
+seed: 0
+seeds: [0, 1, 2, 3, 4]
+split: '622'
+k: 10000
+source_dir: dataset/DRWeibo/source
+split_manifest: dataset/DRWeibo/splits/split_622_k10000_seed{seed}.json
+output_dir: experiments/PAMAS/DRWeibo/deepseek_flash_rumor_adapted
+
+# 统计量使用全事件；语义特征取源帖及原始顺序前 64 条回复，共至多 12000 字符。
+max_replies: 64
+max_text_chars: 12000
+
+llm:
+  base_url: https://api.deepseek.com
+  model: deepseek-flash
+  api_key_env: DEEPSEEK_API_KEY
+  temperature: 0.1
+  max_tokens: 2048
+  timeout_seconds: 120
+  max_retries: 3
+  max_requests: null  # 可设置单次进程调用上限；重试也计数，缓存命中不计数。
+
+pamas:
+  num_auditors: 16
+  group_counts: [6, 5, 4]  # 16 + 6 + 5 + 4 + 1 = 32 个智能体。
+  min_group_size: 2
+  max_group_size: 8
+  profile_size: 10  # 从 20 个特征中选择子集；设 20 可匹配公开代码的全特征输入。
+  experience_k: 8  # 复用公开实现的随机经验采样，不声称实现论文的向量 RAS。
+  memory_size: 10
+  initialization_samples: null  # null 使用整个 train；调试可改成小样本并更换 output_dir。
+  epochs: 1  # LLM 经验/权重更新轮数，不是梯度训练轮数；额外评估初始化状态。
+  topology_adaptation: true
+  confidence_routing: true

@@ -1,0 +1,21 @@
+# 默认使用参考配置 seed=0；--all-seeds 顺序运行以下五个种子。
+seeds: [0, 1, 2, 3, 4]
+reference_config: configs/EIN/Weibo_ResGCN_UncertaintySemanticChange_word2vec.yaml
+test_cache_root: dataset/Weibo/dataset_cache/mode-id__graph-resgcn-tree__emb-word2vec__lang-ch__hop-72__centrality-PageRank__undir-False__tok-jieba__vec-200/split_622_k10000/seed_{seed}/test
+output_dir: experiments/LLM_SourceOnly/Weibo/Qwen3_8B_zero_shot_prompt_v3_vanilla
+prompt_language: ch
+max_source_chars: 12000
+workers: 4
+llm:
+  provider: vllm
+  base_url: http://127.0.0.1:8000/v1
+  model: Qwen3-8B
+  api_key_env: null
+  temperature: 0.7
+  top_p: 0.8
+  top_k: 20
+  min_p: 0.0
+  max_tokens: 8  # 仅生成 0/1，留出结束符和空白的余量。
+  timeout_seconds: 300
+  max_retries: 2
+  max_requests: null

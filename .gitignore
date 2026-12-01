@@ -23,6 +23,7 @@ dataset/
 datasets/
 data/
 word2vec/
+models/Qwen3-8B/
 
 *.pt
 *.pth

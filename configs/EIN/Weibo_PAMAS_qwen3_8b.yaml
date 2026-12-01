@@ -1,0 +1,46 @@
+# PAMAS 官方代码的谣言任务适配，入口是 scripts/run_pamas.py（不是 main.py）。
+# 本地 Qwen3-8B / vLLM；全部智能体共享同一个模型服务，无需 DeepSeek 密钥。
+model_name: PAMAS
+base_model: PAMAS
+dataset: Weibo
+language: ch
+num_classes: 2
+seed: 0
+seeds: [0, 1, 2, 3, 4]
+split: '622'
+k: 10000
+source_dir: dataset/Weibo/source
+split_manifest: dataset/Weibo/splits/split_622_k10000_seed{seed}.json
+output_dir: experiments/PAMAS/Weibo/qwen3_8b_local_rumor_adapted
+
+# 统计量使用全事件；语义特征取源帖及原始顺序前 64 条回复，共至多 12000 字符。
+max_replies: 64
+max_text_chars: 12000
+
+llm:
+  provider: vllm
+  base_url: http://127.0.0.1:8000/v1
+  model: Qwen3-8B
+  api_key_env: null  # 本地无鉴权服务；如自行配置鉴权，填写对应环境变量名。
+  temperature: 0.7
+  top_p: 0.8
+  top_k: 20
+  min_p: 0.0
+  # 每次运行的 seed 由实验入口传入；强制 enable_thinking=false。
+  max_tokens: 2048
+  timeout_seconds: 300
+  max_retries: 3
+  max_requests: null  # 可设置单次进程调用上限；重试也计数，缓存命中不计数。
+
+pamas:
+  num_auditors: 16
+  group_counts: [6, 5, 4]  # 16 + 6 + 5 + 4 + 1 = 32 个智能体。
+  min_group_size: 2
+  max_group_size: 8
+  profile_size: 10  # 从 20 个特征中选择子集；设 20 可匹配公开代码的全特征输入。
+  experience_k: 8  # 复用公开实现的随机经验采样，不声称实现论文的向量 RAS。
+  memory_size: 10
+  initialization_samples: null  # null 使用整个 train；调试可改成小样本并更换 output_dir。
+  epochs: 1  # LLM 经验/权重更新轮数，不是梯度训练轮数；额外评估初始化状态。
+  topology_adaptation: true
+  confidence_routing: true

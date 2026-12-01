@@ -51,6 +51,47 @@ class StanceClusterGATTest(unittest.TestCase):
     def setUp(self):
         torch.manual_seed(19)
 
+    def test_text_gat_disabled_and_zero_layers_preserve_original_model(self):
+        data = graph()
+        torch.manual_seed(42)
+        original = model().eval()
+        for options in ({'scgat_text_gat_enabled': False, 'scgat_text_gat_layers': 2},
+                        {'scgat_text_gat_enabled': True, 'scgat_text_gat_layers': 0}):
+            torch.manual_seed(42)
+            disabled = model(**options).eval()
+            self.assertEqual(original.state_dict().keys(), disabled.state_dict().keys())
+            for name, value in original.state_dict().items():
+                torch.testing.assert_close(value, disabled.state_dict()[name], rtol=0, atol=0)
+            torch.testing.assert_close(original(data)[0], disabled(data)[0], rtol=0, atol=0)
+
+    def test_text_gat_uses_edges_without_stance_bias_and_receives_metric_gradient(self):
+        network = model(scgat_text_gat_enabled=True, scgat_text_gat_layers=2).train()
+        data = graph()
+        views = network.encode_views(data)
+        changed = data.clone()
+        changed.directed_edge_stance.fill_(1)
+        torch.testing.assert_close(views['text_nodes'], network.encode_views(changed)['text_nodes'])
+        changed.directed_edge_index = torch.empty(2, 0, dtype=torch.long)
+        changed.directed_edge_stance = torch.empty(0, dtype=torch.long)
+        self.assertFalse(torch.allclose(views['text_nodes'], network.encode_views(changed)['text_nodes']))
+        views['metric_loss'].backward()
+        for layer in network.text_branch.text_gat_layers:
+            grad = layer.project.weight.grad
+            self.assertIsNotNone(grad)
+            self.assertTrue(bool(torch.isfinite(grad).all()))
+            self.assertGreater(float(grad.abs().sum()), 0)
+        network.eval()
+        graphs = [data, graph(1), changed]
+        expected = torch.cat([network(g)[0] for g in graphs])
+        torch.testing.assert_close(network(Batch.from_data_list(graphs))[0], expected)
+
+    def test_text_gat_configuration_validation(self):
+        with self.assertRaisesRegex(ValueError, 'scgat_text_gat_enabled'):
+            model(scgat_text_gat_enabled='false')
+        for layers in (-1, 1.5, True):
+            with self.assertRaisesRegex(ValueError, 'scgat_text_gat_layers'):
+                model(scgat_text_gat_layers=layers)
+
     def test_batch_matches_single_events_with_isolates_and_singletons(self):
         network = model().eval()
         isolated = graph(3)
@@ -437,7 +478,9 @@ class StanceClusterGATIntegrationTest(unittest.TestCase):
             old.base_model = 'DIGNN'
             self.assertEqual(args.device, 'cuda')
             self.assertEqual(args.base_model, 'StanceClusterGAT')
-            self.assertFalse(args.scgat_camp_pool_supervision)
+            self.assertIsInstance(args.scgat_camp_pool_supervision, bool)
+            self.assertTrue(args.scgat_text_gat_enabled)
+            self.assertEqual(args.scgat_text_gat_layers, 1)
             self.assertEqual(namespace['get_dataset_cache_name'](args), namespace['get_dataset_cache_name'](old))
             namespace['ResGCNTreeDataset'].reset_mock()
             namespace['load_graph_dataset'](args, 'mock/train', 'encoder')

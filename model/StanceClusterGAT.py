@@ -246,7 +246,7 @@ class ClusterInteraction(nn.Module):
 
 
 class StanceClusterEncoder(nn.Module):
-    """文本编码 → 立场约束软聚簇 → 簇内文本聚合 → 簇间注意力。
+    """文本编码 → 可选文本 GAT → 立场约束软聚簇 → 簇内文本聚合 → 簇间注意力。
 
     源帖参与分组，让源帖-评论边也受约束；额外保留独立源帖锚点用于读出。
     K 是容量，不是固定主题名称，不强制每个簇一样大，也不强制每簇非空。
@@ -284,6 +284,16 @@ class StanceClusterEncoder(nn.Module):
             ClusterInteraction(hidden_dim, heads, dropout) for _ in range(int(blocks))])
         self.relevance = nn.Sequential(nn.Linear(4 * hidden_dim, hidden_dim), nn.GELU(), nn.Linear(hidden_dim, 1))
         self.readout = nn.Sequential(nn.Linear(2 * hidden_dim, hidden_dim), nn.GELU(), nn.LayerNorm(hidden_dim))
+        # 默认关闭以兼容旧配置；关闭或零层时不增加参数、不消耗初始化 RNG。
+        enabled = getattr(args, "scgat_text_gat_enabled", False)
+        if not isinstance(enabled, bool):
+            raise ValueError("scgat_text_gat_enabled must be a boolean")
+        layers = getattr(args, "scgat_text_gat_layers", 1)
+        if isinstance(layers, bool) or int(layers) != layers or layers < 0:
+            raise ValueError("scgat_text_gat_layers must be a nonnegative integer")
+        self.text_gat_layers = nn.ModuleList([
+            StanceBiasedGAT(hidden_dim, heads, dropout, bias=0.0)
+            for _ in range(int(layers) if enabled else 0)])
 
     @staticmethod
     def assignment_messages(assignment, edges, stance):
@@ -344,6 +354,9 @@ class StanceClusterEncoder(nn.Module):
 
     def forward(self, x, edges, stance, batch, roots, sizes, regularize=False):
         hidden = self.encoder(x)
+        # 仅用传播邻域更新文本，不加立场偏置；后续度量、分簇和读出共用更新结果。
+        for layer in self.text_gat_layers:
+            hidden, _ = layer(hidden, edges, stance)
         units = F.normalize(self.metric(hidden), dim=-1, eps=1e-8)
         graphs, assignments, masses, masks, readout_weights, event_losses = [], [], [], [], [], []
         offset = 0
